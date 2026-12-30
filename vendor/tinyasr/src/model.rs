@@ -523,7 +523,8 @@ fn bypass(orig: &[f32], x: &mut [f32], scale: &[f32]) {
 /// where it is computed (no separate pass). f may read the block's rows of x (row-wise modules) or ignore them.
 fn add_rows(x: &mut [f32], t: usize, work: usize, f: impl Fn(&[f32], usize, usize) -> Vec<f32> + Sync) {
     let d = x.len() / t;
-    let rb = crate::par::block_rows(t, RB);
+    // Local RK3576: use the matmul tile size when offloading.
+    let rb = crate::kernels::rk::block_rows(t, RB);
     crate::par::chunks_mut(x, rb * d, work, |b, xo| {
         let y = f(xo, b * rb, xo.len() / d);
         add(xo, &y);
@@ -800,7 +801,8 @@ impl Conv {
         let lp = k / 2;
         // input projection and gate, row blocks: one task each
         let mut g = zeros(t * d);
-        let rb = crate::par::block_rows(t, RB);
+        // Local RK3576: keep whole tiles for convolution input projections.
+        let rb = crate::kernels::rk::block_rows(t, RB);
         crate::par::chunks_mut(&mut g, rb * d, 2 * t * d * d, |b, o| {
             let r = o.len() / d;
             let z = self.inp.apply(&x[b * rb * d..(b * rb + r) * d], r);

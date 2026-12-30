@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")" && pwd)
+usage() {
+    printf '%s\n' 'Usage: ./transcribe [--hybrid|--cpu] [--] FILE [FILE ...]' \
+        '  English only. Hybrid is the default. THREADS=4, PASSES=1, CORES=4-7.'
+}
+export TINY_RK=1
+while (( $# )); do
+    case "$1" in
+        --cpu) export TINY_RK=0 ;;
+        --hybrid) export TINY_RK=1 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) usage >&2; exit 2 ;;
+        *) break ;;
+    esac
+    shift
+done
+(( $# > 0 )) || { usage >&2; exit 2; }
+[[ -x "$root/build/tinyasr-en" ]] || { echo 'Run ./build.sh first.' >&2; exit 1; }
+[[ -r "$root/assets/en.tzf" && -r "$root/assets/vad.onnx" ]] || {
+    echo 'Run ./scripts/fetch.sh models first.' >&2; exit 1;
+}
+
+# Decode local files only. Keep the private PCM copies outside the checkout.
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+files=()
+for file in "$@"; do
+    [[ -f "$file" && -r "$file" ]] || { echo "Not a readable file: $file" >&2; exit 1; }
+    pcm="$dir/${#files[@]}.f32"
+    ffmpeg -nostdin -loglevel error -protocol_whitelist file,pipe -i "$(realpath -- "$file")" \
+        -map 0:a:0 -vn -ac 1 -ar 16000 -f f32le "$pcm"
+    files+=("$pcm")
+done
+# A single process keeps model weights and initialized NPU plans across files.
+taskset -c "${CORES:-4-7}" "$root/build/tinyasr-en" "$root/assets/en.tzf" \
+    "$root/assets/vad.onnx" "${PASSES:-1}" "${THREADS:-4}" "${files[@]}"

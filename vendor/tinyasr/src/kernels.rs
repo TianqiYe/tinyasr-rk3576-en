@@ -1537,6 +1537,8 @@ fn cpu_features() -> (bool, bool) {
 
 /// Integer weights (n x k, PyTorch Linear layout), packed as described above.
 pub struct Quant {
+    // Local RK3576 addition: cache one packed NPU plan per projection.
+    rk: rk::Slot,
     pub n: usize,
     pub k: usize,
     group: usize,
@@ -1613,7 +1615,7 @@ impl Quant {
                 s[(jp * ng + c) * wd + o] = scale(j, c) / if int4 { 16.0 } else { 1.0 };
             }
         }
-        Quant { n, k, group, int4, lay, w, s }
+        Quant { rk: Default::default(), n, k, group, int4, lay, w, s }
     }
 
     fn panel_bytes(&self) -> usize {
@@ -4253,7 +4255,7 @@ pub fn gemm_attn_qk(q: &[f32], rows: usize, k: &[f32], tk: usize, dh: usize, k_s
                 }
             }
         }
-        let qk = Quant { n: tk, k: dh, group, int4: false, lay, w, s };
+        let qk = Quant { rk: Default::default(), n: tk, k: dh, group, int4: false, lay, w, s };
         let out = qk.gemm(q, rows, None);
         crate::pool::give(qk.s);
         return out;
@@ -4327,7 +4329,7 @@ pub fn gemm_attn_wv(att: &[f32], rows: usize, tk: usize, v: &[f32], dh: usize, v
                 }
             }
         }
-        let vm = Quant { n: dh, k: k_pad, group: G, int4: false, lay, w, s };
+        let vm = Quant { rk: Default::default(), n: dh, k: k_pad, group: G, int4: false, lay, w, s };
         let out = if k_pad == tk {
             vm.gemm(att, rows, None)
         } else {
@@ -4352,6 +4354,9 @@ pub enum Weight {
     I8(QuantF),
 }
 
+#[path = "../../../src/offload.rs"]
+pub(crate) mod rk;
+
 /// y = x W^T + b, with W in PyTorch Linear layout (n x k).
 pub struct Linear {
     pub w: Weight,
@@ -4371,7 +4376,7 @@ impl Linear {
     pub fn apply(&self, x: &[f32], m: usize) -> Vec<f32> {
         match &self.w {
             Weight::F32(p) => gemm(x, m, p, self.b.as_deref()),
-            Weight::Int(q) => q.gemm(x, m, self.b.as_deref()),
+            Weight::Int(q) => rk::try_mm(q, x, m, self.b.as_deref()).unwrap_or_else(|| q.gemm(x, m, self.b.as_deref())),
             Weight::I8(q) => q.gemm(x, m, self.b.as_deref()),
         }
     }

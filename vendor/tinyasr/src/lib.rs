@@ -46,6 +46,8 @@ mod compat;
 mod context;
 mod fbank;
 mod kernels;
+// Local RK3576 instrumentation.
+pub use kernels::rk::stats as rk_stats;
 pub mod lid;
 mod model;
 #[cfg(feature = "c-api")]
